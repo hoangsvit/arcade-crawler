@@ -3,24 +3,24 @@
     "points": 50,
     "league": "Arcade Trooper",
     "slots": 6000,
-    "spotsLeft": 3725
+    "spotsLeft": 3724
   },
   {
     "points": 75,
     "league": "Arcade Ranger",
     "slots": 4000,
-    "spotsLeft": 2037
+    "spotsLeft": 2066
   },
   {
     "points": 95,
     "league": "Arcade Champion",
     "slots": 3000,
-    "spotsLeft": 473
+    "spotsLeft": 581
   },
   {
     "points": 120,
     "league": "Arcade Legend",
     "slots": 2500,
-    "spotsLeft": 745
+    "spotsLeft": 465
   }
 ]

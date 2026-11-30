@@ -850,6 +850,31 @@
           "spotsLeft": 745
         }
       ]
+    },
+    {
+      "at": "2026-11-30T16:22:01.226Z",
+      "tiers": [
+        {
+          "points": 50,
+          "slots": 6000,
+          "spotsLeft": 3724
+        },
+        {
+          "points": 75,
+          "slots": 4000,
+          "spotsLeft": 2066
+        },
+        {
+          "points": 95,
+          "slots": 3000,
+          "spotsLeft": 581
+        },
+        {
+          "points": 120,
+          "slots": 2500,
+          "spotsLeft": 465
+        }
+      ]
     }
   ]
 }
