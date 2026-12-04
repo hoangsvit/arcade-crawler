@@ -1,6 +1,6 @@
 [
   {
-    "title": "'Tis the Season",
+    "title": "'Tis The Season",
     "imageUrl": "https://services.google.com/fh/files/misc/specialdec.png",
     "accessCode": "1q-holiday-4260",
     "deadline": "2026-12-25T18:29:42.000Z",
@@ -13,7 +13,9 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   },
   {
     "title": "Arcade Adventure: App Deployment",
@@ -29,7 +31,9 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   },
   {
     "title": "Arcade Base Camp December 2026",
@@ -45,7 +49,9 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   },
   {
     "title": "Arcade Simulator: Cloud Network Engineer",
@@ -61,7 +67,9 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   },
   {
     "title": "Arcade Trail: Speech AI and GKE Autopilot",
@@ -77,7 +85,9 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   },
   {
     "title": "Arcade Voyage: Serverless Functions and Smart APIs",
@@ -93,6 +103,8 @@
     "sourceUrl": "https://go.skills.google/arcade",
     "status": "active",
     "reconstructed": false,
-    "month": "2026-12"
+    "month": "2026-12",
+    "aliases": [],
+    "group": null
   }
 ]
