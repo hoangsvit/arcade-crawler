@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
-import { chromium, type Page } from 'playwright';
+import test, { after } from 'node:test';
+import { chromium, type Browser, type Page } from 'playwright';
 import {
     ARCADE_TIME_ZONE,
     extractGameDetails,
@@ -13,17 +13,27 @@ import {
 } from '../src/arcade-extractors.js';
 import {
     arcadeMonthKey,
+    mergeMonthlyGames,
+    persistMonthlyGameArchives,
     persistMonthlyGames,
 } from '../src/monthly-games-archive.js';
 
+let sharedBrowser: Browser | undefined;
+
+after(async () => {
+    await sharedBrowser?.close();
+    sharedBrowser = undefined;
+});
+
 async function withPage(html: string, run: (page: Page) => Promise<void>) {
-    const browser = await chromium.launch({ headless: true });
+    sharedBrowser ??= await chromium.launch({ headless: true });
+    const context = await sharedBrowser.newContext();
     try {
-        const page = await browser.newPage();
+        const page = await context.newPage();
         await page.setContent(html);
         await run(page);
     } finally {
-        await browser.close();
+        await context.close();
     }
 }
 
@@ -349,6 +359,91 @@ test('latest monthly snapshot preserves known deadline when detail enrichment re
         assert.equal(latest[0].description, 'Detailed September description');
         assert.equal(latest[0].spotsRemaining, null);
         assert.equal(latest[0].month, '2026-09');
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test('monthly cards missing .card-title, img, or deadline text extract or skip without hanging', async () => {
+    const html = `
+        <div class="shuffle-item">
+            <p>Access code: 1q-notitle-00001</p>
+            <p>Arcade points: 1</p>
+            <a href="https://www.skills.google/games/9001"><button>START!</button></a>
+        </div>
+        <div class="shuffle-item">
+            <h3 class="card-title">No Image Game</h3>
+            <p>Deadline: </p>
+            <p>Access code: 1q-noimg-00002</p>
+            <p>Arcade points: 2</p>
+            <a href="https://www.skills.google/games/9002"><button>START</button></a>
+        </div>
+    `;
+
+    await withPage(html, async (page) => {
+        const result = await extractMonthlyGames(page.mainFrame());
+
+        assert.equal(result.candidateCount, 2);
+        assert.equal(result.skippedCount, 1);
+        assert.equal(result.games.length, 1);
+        assert.equal(result.games[0].title, 'No Image Game');
+        assert.equal(result.games[0].imageUrl, null);
+        assert.equal(result.games[0].deadline, null);
+        assert.equal(result.games[0].points, 2);
+        assert.equal(result.games[0].joinUrl, 'https://www.skills.google/games/9002?utm_source=hoangsvit');
+    });
+});
+
+test('archive merge preserves live crawl attribution when matched by reconstructed game-over card', () => {
+    const live = archivedGame({
+        title: 'Arcade Base Camp November 2026',
+        accessCode: '1q-basecamp-02108',
+        deadline: '2026-11-24T18:29:50.000Z',
+        joinUrl: 'https://www.skills.google/games/7564?utm_source=hoangsvit',
+        source: 'arcade_active_card',
+        status: 'active',
+        reconstructed: false,
+        month: '2026-11',
+    });
+    const reconstructedGameOver = archivedGame({
+        title: 'Arcade Base Camp November 2026',
+        rawTitle: 'Arcade Base Camp November',
+        aliases: ['Arcade Base Camp November'],
+        accessCode: null,
+        deadline: null,
+        description: null,
+        joinUrl: null,
+        spotsRemaining: null,
+        source: 'official_google_skills_arcade_page',
+        status: 'game_over',
+        reconstructed: true,
+        month: '2026-11',
+    });
+
+    const merged = mergeMonthlyGames([live], [reconstructedGameOver]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].reconstructed, false);
+    assert.equal(merged[0].source, 'arcade_active_card');
+    assert.equal(merged[0].status, 'game_over');
+    assert.equal(merged[0].accessCode, '1q-basecamp-02108');
+    assert.equal(merged[0].joinUrl, 'https://www.skills.google/games/7564?utm_source=hoangsvit');
+});
+
+test('monthly archives skip rewriting unchanged files on disk', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'arcade-monthly-noop-'));
+    try {
+        const entry = archivedGame();
+        const [archiveFile] = await persistMonthlyGameArchives([entry], root);
+        const crlfContent = (await readFile(archiveFile, 'utf8')).replace(/\n/g, '\r\n');
+        await writeFile(archiveFile, crlfContent, 'utf8');
+        const past = new Date('2026-09-01T00:00:00.000Z');
+        await utimes(archiveFile, past, past);
+        const beforeStat = await stat(archiveFile);
+
+        await persistMonthlyGameArchives([entry], root);
+        const afterStat = await stat(archiveFile);
+
+        assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
     } finally {
         await rm(root, { recursive: true, force: true });
     }

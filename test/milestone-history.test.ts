@@ -224,3 +224,22 @@ test('rejects an invalid old commit SHA before writing any backfill files', asyn
         await assert.rejects(() => readFile(join(root, 'latest.json')), /ENOENT/);
     });
 });
+
+test('rejects malformed non-object tier entries cleanly', async () => {
+    await withTemp(async (root) => {
+        await mkdir(root, { recursive: true });
+        await writeFile(
+            join(root, 'latest.json'),
+            JSON.stringify({
+                version: 1,
+                snapshots: [
+                    {
+                        at: '2026-09-23T01:00:00.000Z',
+                        tiers: [null, null, null, null],
+                    },
+                ],
+            }),
+        );
+        await assert.rejects(() => persistMilestoneHistory(counts(), root), /Invalid Arcade prize tier/);
+    });
+});

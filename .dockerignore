@@ -1,7 +1,13 @@
 # configurations
 .idea
+.env
+.env.*
+!.env.example
+.git
 
-# crawlee storage folder
+# build & crawlee storage folders
+dist
+tsconfig.tsbuildinfo
 storage
 
 # installed files

@@ -39,6 +39,20 @@ export type ArcadeGameDetails = {
     description: string | null;
 };
 
+type RawMonthlyCard = {
+    title: string;
+    text: string;
+    joinUrl: string | null;
+    imageUrl: string | null;
+};
+
+type RawGameDetails = {
+    title: string;
+    detailsText: string;
+    description: string;
+    rawDeadline: string | null;
+};
+
 type HistoricalArcadeCard = {
     month: string | null;
     rawTitle: string;
@@ -84,40 +98,55 @@ export async function extractTierSpots(frame: Frame): Promise<Array<number | nul
 }
 
 export async function extractMonthlyGames(frame: Frame) {
-    const cards = frame.locator(MONTHLY_CARD_SELECTOR);
-    const candidateCount = await cards.count();
+    // Use a raw browser-side script instead of a TS callback so tsx/esbuild
+    // never injects helper symbols (e.g. __name) inside the browser context.
+    const script = `(() => {
+        const selector = ${JSON.stringify(MONTHLY_CARD_SELECTOR)};
+        const clean = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+        const cards = Array.from(document.querySelectorAll(selector));
+        const rawCards = [];
+
+        for (const card of cards) {
+            const title = clean(card.querySelector('.card-title')?.textContent);
+            const text = clean(card.textContent);
+            let joinUrl = null;
+
+            for (const button of card.querySelectorAll('a[href] > button')) {
+                if (/^START!?$/i.test(clean(button.textContent))) {
+                    joinUrl = button.parentElement?.getAttribute('href') ?? null;
+                    break;
+                }
+            }
+
+            const imageUrl = card.querySelector('img.card-img-top[src], img[src]')?.getAttribute('src') ?? null;
+            rawCards.push({ title, text, joinUrl, imageUrl });
+        }
+
+        return rawCards;
+    })()`;
+
+    const rawCards = await frame.evaluate(script) as RawMonthlyCard[];
+    const frameUrl = frame.url();
     const games: MonthlyArcadeGame[] = [];
     let skippedCount = 0;
 
-    for (let index = 0; index < candidateCount; index += 1) {
-        const card = cards.nth(index);
-        const text = cleanText(await card.textContent());
-        const title = cleanText(await card.locator('.card-title').first().textContent());
-        const accessCode = text.match(/Access\s*code\s*:\s*([a-z0-9-]+)/i)?.[1] ?? null;
-        const pointsMatch = text.match(/Arcade\s*points?\s*:\s*(\d+)/i);
-        const buttons = card.locator('a[href] > button');
-        let joinUrl: string | null = null;
+    for (const card of rawCards) {
+        const accessCode = card.text.match(/Access\s*code\s*:\s*([a-z0-9-]+)/i)?.[1] ?? null;
+        const pointsMatch = card.text.match(/Arcade\s*points?\s*:\s*(\d+)/i);
+        const normalizedJoinUrl = normalizeGameJoinUrl(card.joinUrl, frameUrl);
 
-        for (let buttonIndex = 0; buttonIndex < await buttons.count(); buttonIndex += 1) {
-            const button = buttons.nth(buttonIndex);
-            if (/^START!?$/i.test(cleanText(await button.textContent()))) {
-                joinUrl = await button.locator('..').getAttribute('href');
-                break;
-            }
-        }
-
-        const normalizedJoinUrl = normalizeGameJoinUrl(joinUrl, frame.url());
-        if (!title || !accessCode || !pointsMatch || !normalizedJoinUrl) {
-            if (title || accessCode || pointsMatch || joinUrl) skippedCount += 1;
+        if (!card.title || !accessCode || !pointsMatch || !normalizedJoinUrl) {
+            if (card.title || accessCode || pointsMatch || card.joinUrl) skippedCount += 1;
             continue;
         }
 
-        const imageUrl = await card.locator('img.card-img-top[src], img[src]').first().getAttribute('src');
-        const deadline = text.match(/Deadline\s*:\s*(.*?)(?=Access\s*code|Arcade\s*points?|START!?|$)/i)?.[1]?.trim() ?? null;
+        const deadline =
+            card.text.match(/Deadline\s*:\s*(.*?)(?=Access\s*code|Arcade\s*points?|START!?|$)/i)?.[1]?.trim()
+            || null;
 
         games.push({
-            title,
-            imageUrl: normalizeUrl(imageUrl, frame.url()),
+            title: card.title,
+            imageUrl: normalizeUrl(card.imageUrl, frameUrl),
             accessCode,
             deadline,
             deadlineTimeZone: ARCADE_TIME_ZONE,
@@ -132,7 +161,7 @@ export async function extractMonthlyGames(frame: Frame) {
         });
     }
 
-    return { games, candidateCount, skippedCount };
+    return { games, candidateCount: rawCards.length, skippedCount };
 }
 
 /**
@@ -151,29 +180,39 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
         if (!container) return { cards: [], candidateCount: 0 };
 
         const months = {
-            january: '01', february: '02', march: '03', april: '04',
-            may: '05', june: '06', july: '07', august: '08',
-            september: '09', october: '10', november: '11', december: '12'
+            jan: '01', january: '01',
+            feb: '02', february: '02',
+            mar: '03', march: '03',
+            apr: '04', april: '04',
+            may: '05',
+            jun: '06', june: '06',
+            jul: '07', july: '07',
+            aug: '08', august: '08',
+            sep: '09', sept: '09', september: '09',
+            oct: '10', october: '10',
+            nov: '11', november: '11',
+            dec: '12', december: '12'
         };
+        const monthPattern = /(?:^|[^a-z])(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)(?:$|[^a-z])/i;
+        const yearPattern = /(?:^|\\D)(20\\d{2})(?:\\D|$)/;
         const cards = [];
-        let month = targetYear + '-01';
+        let currentYear = targetYear;
+        let currentMonthNum = '01';
         let candidateCount = 0;
 
         const clean = (value) => (value || '').replace(/\\s+/g, ' ').trim();
-        const monthFromComment = (value) => {
+        const applyCommentBoundary = (value) => {
             const normalized = (value || '').toLowerCase();
-            for (const [name, number] of Object.entries(months)) {
-                if (normalized.includes(name.slice(0, 3)) || normalized.includes(name)) {
-                    return targetYear + '-' + number;
-                }
-            }
-            return null;
+            const monthMatch = normalized.match(monthPattern);
+            if (!monthMatch) return;
+            const yearMatch = normalized.match(yearPattern);
+            if (yearMatch) currentYear = Number(yearMatch[1]);
+            currentMonthNum = months[monthMatch[1].toLowerCase()];
         };
         const walk = (node) => {
             for (const child of Array.from(node.childNodes)) {
                 if (child.nodeType === Node.COMMENT_NODE) {
-                    const detected = monthFromComment(child.nodeValue || '');
-                    if (detected) month = detected;
+                    applyCommentBoundary(child.nodeValue || '');
                     continue;
                 }
                 if (!(child instanceof Element)) continue;
@@ -181,12 +220,15 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
                     const titleNode = child.querySelector('p.pt-5');
                     if (titleNode) {
                         candidateCount += 1;
+                        const rawTitle = clean(titleNode.textContent);
+                        const titleYearMatch = rawTitle.match(yearPattern);
+                        if (titleYearMatch) currentYear = Number(titleYearMatch[1]);
                         const paragraphs = Array.from(child.querySelectorAll('p')).map((item) => clean(item.textContent));
                         const pointsText = paragraphs.find((text) => /^Arcade\\s*points?\\s*:/i.test(text)) || '';
                         const pointsMatch = pointsText.match(/^Arcade\\s*points?\\s*:\\s*(\\d+(?:\\.\\d+)?)/i);
                         cards.push({
-                            month,
-                            rawTitle: clean(titleNode.textContent),
+                            month: currentYear + '-' + currentMonthNum,
+                            rawTitle,
                             imageUrl: child.querySelector('img[src]')?.getAttribute('src') || null,
                             joinUrl: child.querySelector('a[href*="/games/"]')?.getAttribute('href') || null,
                             points: pointsMatch ? Number(pointsMatch[1]) : null
@@ -207,6 +249,7 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
         candidateCount: number;
     };
 
+    const frameUrl = frame.url();
     const games: MonthlyArcadeGame[] = [];
     let skippedCount = 0;
 
@@ -216,7 +259,7 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
             continue;
         }
 
-        const imageUrl = normalizeUrl(card.imageUrl, frame.url());
+        const imageUrl = normalizeUrl(card.imageUrl, frameUrl);
         const title = canonicalHistoricalTitle(card.rawTitle, card.month, imageUrl);
         const aliases = historicalAliases(title, card.rawTitle, card.month);
 
@@ -230,7 +273,7 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
             deadlineTimeZone: ARCADE_TIME_ZONE,
             description: null,
             points: card.points,
-            joinUrl: normalizeGameJoinUrl(card.joinUrl, frame.url()),
+            joinUrl: normalizeGameJoinUrl(card.joinUrl, frameUrl),
             spotsRemaining: null,
             month: card.month,
             group: historicalGroup(title),
@@ -249,27 +292,24 @@ export async function extractHistoricalMonthlyGames(frame: Frame, year = 2026) {
 }
 
 export async function extractGameDetails(page: Page): Promise<ArcadeGameDetails> {
-    const titleLocator = page.locator(GAME_TITLE_SELECTOR).first();
-    const detailsLocator = page.locator(GAME_DETAILS_SELECTOR).first();
-    const descriptionLocator = page.locator(GAME_DESCRIPTION_SELECTOR).first();
-    const dateTimeLocators = page.locator(GAME_DATETIME_SELECTOR);
+    const script = `(() => {
+        const clean = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+        const title = clean(document.querySelector(${JSON.stringify(GAME_TITLE_SELECTOR)})?.textContent);
+        const detailsText = clean(document.querySelector(${JSON.stringify(GAME_DETAILS_SELECTOR)})?.textContent);
+        const description = clean(document.querySelector(${JSON.stringify(GAME_DESCRIPTION_SELECTOR)})?.textContent);
+        const dateTimeNodes = document.querySelectorAll(${JSON.stringify(GAME_DATETIME_SELECTOR)});
+        const rawDeadline = dateTimeNodes.length >= 2
+            ? dateTimeNodes[1].getAttribute('millisecondssinceepoch')
+            : null;
+        return { title, detailsText, description, rawDeadline };
+    })()`;
 
-    const title = await titleLocator.count() > 0
-        ? cleanText(await titleLocator.textContent())
-        : '';
-    const detailsText = await detailsLocator.count() > 0
-        ? cleanText(await detailsLocator.textContent())
-        : '';
-    const description = await descriptionLocator.count() > 0
-        ? cleanText(await descriptionLocator.textContent())
-        : '';
-    const spotsMatch = detailsText.match(/([\d,]+)\s+spots?\s+remaining/i);
+    const raw = await page.evaluate(script) as RawGameDetails;
+    const spotsMatch = raw.detailsText.match(/([\d,]+)\s+spots?\s+remaining/i);
 
     let deadline: string | null = null;
-    const dateTimeCount = await dateTimeLocators.count();
-    if (dateTimeCount >= 2) {
-        const rawDeadline = await dateTimeLocators.nth(1).getAttribute('millisecondssinceepoch');
-        const deadlineMs = rawDeadline ? Number(rawDeadline) : Number.NaN;
+    if (raw.rawDeadline) {
+        const deadlineMs = Number(raw.rawDeadline);
         if (Number.isFinite(deadlineMs)) {
             // Keep the canonical deadline as an absolute UTC instant for countdowns.
             // Consumers must use ARCADE_TIME_ZONE when rendering the calendar date/time.
@@ -278,10 +318,10 @@ export async function extractGameDetails(page: Page): Promise<ArcadeGameDetails>
     }
 
     return {
-        title: title || null,
+        title: raw.title || null,
         spotsRemaining: spotsMatch ? Number(spotsMatch[1].replace(/,/g, '')) : null,
         deadline,
-        description: description || null,
+        description: raw.description || null,
     };
 }
 
@@ -320,11 +360,11 @@ function canonicalHistoricalTitle(rawTitle: string, month: string, imageUrl: str
             : `Arcade Certification Zone ${monthLabel} ${year}`;
     }
 
-    const week = normalized.match(/^week (\d+) january 2026$/);
-    if (week) return `Google Skills Arcade Trivia January 2026 Week ${week[1]}`;
+    const week = normalized.match(/^week (\d+) january (20\d{2})$/);
+    if (week) return `Google Skills Arcade Trivia January ${week[2]} Week ${week[1]}`;
 
-    const sprint = normalized.match(/^sprint (\d+) ([a-z]+) 2026$/);
-    if (sprint) return `Arcade ${monthLabel} ${year} Sprint ${sprint[1]}`;
+    const sprint = normalized.match(/^sprint (\d+) ([a-z]+) (20\d{2})$/);
+    if (sprint) return `Arcade ${monthLabel} ${sprint[3]} Sprint ${sprint[1]}`;
 
     return cleanText(rawTitle);
 }

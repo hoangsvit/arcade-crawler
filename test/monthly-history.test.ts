@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
-import { chromium, type Page } from 'playwright';
+import test, { after } from 'node:test';
+import { chromium, type Browser, type Page } from 'playwright';
 import {
     ARCADE_TIME_ZONE,
     extractHistoricalMonthlyGames,
@@ -15,14 +15,22 @@ import {
     persistMonthlyGameArchives,
 } from '../src/monthly-games-archive.js';
 
+let sharedBrowser: Browser | undefined;
+
+after(async () => {
+    await sharedBrowser?.close();
+    sharedBrowser = undefined;
+});
+
 async function withPage(html: string, run: (page: Page) => Promise<void>) {
-    const browser = await chromium.launch({ headless: true });
+    sharedBrowser ??= await chromium.launch({ headless: true });
+    const context = await sharedBrowser.newContext();
     try {
-        const page = await browser.newPage();
+        const page = await context.newPage();
         await page.setContent(html);
         await run(page);
     } finally {
-        await browser.close();
+        await context.close();
     }
 }
 
@@ -129,4 +137,40 @@ test('backfilled archives preserve multiple historical months', async () => {
     } finally {
         await rm(root, { recursive: true, force: true });
     }
+});
+
+test('historical extractor ignores substring month words in comments and respects explicit years', async () => {
+    const html = `
+        <div class="container goContainer">
+            <div class="row">
+                <!-- feb game over -->
+                <!-- summary separator decoration -->
+                <div class="col-lg-2">
+                    <p class="pt-5">Sprint 1 February 2026</p>
+                    <p>Arcade points: 1</p>
+                </div>
+                <!-- jan 2027 -->
+                <div class="col-lg-2">
+                    <p class="pt-5">Arcade Base Camp January</p>
+                    <p>Arcade points: 1</p>
+                </div>
+                <div class="col-lg-2">
+                    <p class="pt-5">Sprint 1 January 2027</p>
+                    <p>Arcade points: 1</p>
+                </div>
+            </div>
+        </div>
+    `;
+
+    await withPage(html, async (page) => {
+        const result = await extractHistoricalMonthlyGames(page.mainFrame(), 2026);
+        assert.deepEqual(
+            result.games.map((item) => [item.month, item.title]),
+            [
+                ['2026-02', 'Arcade February 2026 Sprint 1'],
+                ['2027-01', 'Arcade Base Camp January 2027'],
+                ['2027-01', 'Arcade January 2027 Sprint 1'],
+            ],
+        );
+    });
 });
