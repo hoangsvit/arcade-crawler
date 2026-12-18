@@ -21,8 +21,8 @@ function game(overrides: Partial<MonthlyArcadeGame>): MonthlyArcadeGame {
 
 test('2026 feed closes without assuming a future season', () => {
     assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T17:00:00Z')), true);
-    assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T18:59:59.999Z')), true);
-    assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T19:00:00Z')), false);
+    assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T18:29:59.999Z')), true);
+    assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T18:30:00Z')), false);
     assert.equal(isLegacyTierCollectionOpen(new Date('2027-07-01T00:00:00Z')), false);
     assert.equal(isLegacyTierCollectionOpen(new Date('2026-12-25T17:00:00Z'), 'invalid'), false);
 });

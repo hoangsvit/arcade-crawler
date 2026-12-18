@@ -3,7 +3,7 @@
  * seasons with those thresholds. This is independent of historical scoring.
  */
 export const LEGACY_TIER_SEASON_ID = '2026';
-export const DEFAULT_TIER_COLLECTION_END = '2026-12-25T23:59:59.999+05:00';
+export const DEFAULT_TIER_COLLECTION_END = '2026-12-25T23:59:59.999+05:30';
 
 export function isLegacyTierCollectionOpen(
     now: Date,
