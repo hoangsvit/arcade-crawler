@@ -201,7 +201,7 @@ const crawler = new PlaywrightCrawler({
         const timeoutAt = Date.now() + SELECTOR_TIMEOUT_MS;
         const collectTiers = isLegacyTierCollectionOpen(
             new Date(),
-            process.env.ARCADE_2026_TIER_COLLECTION_END,
+            process.env.ARCADE_2026_TIER_COLLECTION_END?.trim() || undefined,
         );
         let matchingFrameUrl: string | undefined;
         let spotsLeft: Array<number | null> | undefined;
