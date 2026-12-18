@@ -30,12 +30,18 @@ function normalizeTiers(tiers: readonly MilestoneCount[]): MilestoneCount[] {
     if (tiers.length !== EXPECTED_POINTS.length) {
         throw new Error('Expected exactly four Arcade prize tiers.');
     }
-    const sorted = tiers.map((tier) => ({
-        points: tier.points, slots: tier.slots, spotsLeft: tier.spotsLeft,
-    })).sort((a, b) => a.points - b.points);
+    const sorted = tiers.map((tier) => {
+        if (!tier || typeof tier !== 'object' || Array.isArray(tier)) {
+            throw new Error('Invalid Arcade prize tier: ' + JSON.stringify(tier));
+        }
+        return {
+            points: tier.points, slots: tier.slots, spotsLeft: tier.spotsLeft,
+        };
+    }).sort((a, b) => a.points - b.points);
     for (let index = 0; index < sorted.length; index += 1) {
         const tier = sorted[index];
-        if (tier.points !== EXPECTED_POINTS[index] ||
+        if (!tier || typeof tier !== 'object' ||
+            tier.points !== EXPECTED_POINTS[index] ||
             !Number.isSafeInteger(tier.slots) || tier.slots <= 0 ||
             !Number.isSafeInteger(tier.spotsLeft) ||
             tier.spotsLeft < 0 || tier.spotsLeft > tier.slots) {
@@ -55,16 +61,19 @@ function validateHistory(input: unknown): MilestoneHistoryFeed {
     }
     let previousTime = -Infinity;
     const snapshots = feed.snapshots.map((value) => {
-        if (!value || typeof value !== 'object') throw new Error('Invalid milestone snapshot.');
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            throw new Error('Invalid milestone snapshot.');
+        }
         const snapshot = value as Record<string, unknown>;
+        const parsedTime = typeof snapshot.at === 'string' ? Date.parse(snapshot.at) : Number.NaN;
         if (typeof snapshot.at !== 'string' ||
-            Number.isNaN(Date.parse(snapshot.at)) ||
-            new Date(snapshot.at).toISOString() !== snapshot.at ||
-            Date.parse(snapshot.at) <= previousTime ||
+            Number.isNaN(parsedTime) ||
+            new Date(parsedTime).toISOString() !== snapshot.at ||
+            parsedTime <= previousTime ||
             !Array.isArray(snapshot.tiers)) {
             throw new Error('Invalid or unordered milestone snapshot.');
         }
-        previousTime = Date.parse(snapshot.at);
+        previousTime = parsedTime;
         const source = snapshot.source;
         if (source !== undefined && (
             !source || typeof source !== 'object' || Array.isArray(source) ||
@@ -113,8 +122,16 @@ export function historyMonthFile(root: string, at: string): string {
 
 function latestWindow(snapshots: MilestoneSnapshot[], observedMs: number): MilestoneSnapshot[] {
     const cutoff = observedMs - WINDOW_DAYS * DAY_MS;
-    const inWindow = snapshots.filter((item) => Date.parse(item.at) >= cutoff);
-    const anchor = [...snapshots].reverse().find((item) => Date.parse(item.at) < cutoff);
+    const inWindow: MilestoneSnapshot[] = [];
+    let anchor: MilestoneSnapshot | undefined;
+    for (let index = 0; index < snapshots.length; index += 1) {
+        const item = snapshots[index];
+        if (Date.parse(item.at) >= cutoff) {
+            inWindow.push(item);
+        } else {
+            anchor = item;
+        }
+    }
     return anchor ? [anchor, ...inWindow] : inWindow;
 }
 
@@ -217,7 +234,12 @@ export async function backfillMilestoneCommits(
     const grouped = new Map<string, MilestoneSnapshot[]>();
     for (const item of normalized) {
         const archiveFile = historyMonthFile(root, item.at);
-        grouped.set(archiveFile, [...(grouped.get(archiveFile) ?? []), item]);
+        let group = grouped.get(archiveFile);
+        if (!group) {
+            group = [];
+            grouped.set(archiveFile, group);
+        }
+        group.push(item);
     }
 
     const imports: MilestoneSnapshot[] = [];

@@ -34,18 +34,23 @@ export function mergeMonthlyGames(
     incoming: MonthlyArcadeGame[],
 ): MonthlyArcadeGame[] {
     const merged = [...existing];
+    const index = buildGameIndex(merged);
 
     for (const game of incoming) {
-        const index = merged.findIndex((candidate) => sameGame(candidate, game));
-        if (index === -1) {
+        const matchIndex = findMatchingGameIndex(index, game);
+        if (matchIndex === -1) {
+            const nextIndex = merged.length;
             merged.push(game);
+            registerGameInIndex(index, game, nextIndex);
             continue;
         }
 
-        merged[index] = mergeGame(merged[index], game);
+        const updated = mergeGame(merged[matchIndex], game);
+        merged[matchIndex] = updated;
+        registerGameInIndex(index, updated, matchIndex);
     }
 
-    return merged.sort((left, right) => left.title.localeCompare(right.title));
+    return merged.sort((left, right) => left.title.localeCompare(right.title, 'en'));
 }
 
 export async function persistMonthlyGames(
@@ -56,18 +61,19 @@ export async function persistMonthlyGames(
     if (games.length === 0) return [];
 
     await mkdir(dirname(latestFile), { recursive: true });
-    const existing = await readGames(latestFile);
+    const { games: existing, rawText: existingRaw } = await readGamesWithRaw(latestFile);
+    const index = buildGameIndex(existing);
     const latest = games.map((game) => {
-        const previous = existing.find((candidate) => sameGame(candidate, game));
-        if (!previous) {
+        const matchIndex = findMatchingGameIndex(index, game);
+        if (matchIndex === -1) {
             const month = game.month ?? arcadeMonthKey(game);
             return month ? { ...game, month } : game;
         }
 
-        return mergeLatestGame(previous, game);
+        return mergeLatestGame(existing[matchIndex], game);
     });
 
-    await writeJson(latestFile, latest);
+    await writeJsonIfChanged(latestFile, latest, existingRaw);
 
     return persistMonthlyGameArchives(latest, archiveDir);
 }
@@ -84,49 +90,89 @@ export async function persistMonthlyGameArchives(
         const month = arcadeMonthKey(game);
         if (!month) continue;
 
-        const monthGames = byMonth.get(month) ?? [];
+        let monthGames = byMonth.get(month);
+        if (!monthGames) {
+            monthGames = [];
+            byMonth.set(month, monthGames);
+        }
         monthGames.push({ ...game, month });
-        byMonth.set(month, monthGames);
     }
 
-    const archiveFiles: string[] = [];
-
-    for (const [month, monthGames] of byMonth) {
-        const archiveFile = monthlyArchiveFile(archiveDir, month);
-        await mkdir(dirname(archiveFile), { recursive: true });
-        const existing = await readGames(archiveFile);
-        const merged = mergeMonthlyGames(existing, monthGames);
-        await writeJson(archiveFile, merged);
-        archiveFiles.push(archiveFile);
-    }
+    const archiveFiles = await Promise.all(
+        Array.from(byMonth.entries(), async ([month, monthGames]) => {
+            const archiveFile = monthlyArchiveFile(archiveDir, month);
+            await mkdir(dirname(archiveFile), { recursive: true });
+            const { games: existing, rawText: existingRaw } = await readGamesWithRaw(archiveFile);
+            const merged = mergeMonthlyGames(existing, monthGames);
+            await writeJsonIfChanged(archiveFile, merged, existingRaw);
+            return archiveFile;
+        }),
+    );
 
     return archiveFiles.sort();
 }
 
-async function readGames(path: string): Promise<MonthlyArcadeGame[]> {
+async function readGamesWithRaw(
+    path: string,
+): Promise<{ games: MonthlyArcadeGame[]; rawText: string | null }> {
     try {
-        const decoded = JSON.parse(await readFile(path, 'utf8')) as unknown;
-        return Array.isArray(decoded)
+        const rawText = await readFile(path, 'utf8');
+        const decoded = JSON.parse(rawText) as unknown;
+        const games = Array.isArray(decoded)
             ? decoded.filter((game): game is MonthlyArcadeGame => Boolean(game && typeof game === 'object'))
             : [];
+        return { games, rawText };
     } catch (error) {
-        if (isMissingFile(error)) return [];
+        if (isMissingFile(error)) return { games: [], rawText: null };
         throw error;
     }
 }
 
-async function writeJson(path: string, value: unknown) {
-    await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+async function writeJsonIfChanged(path: string, value: unknown, existingRaw: string | null) {
+    const nextText = `${JSON.stringify(value, null, 2)}\n`;
+    if (existingRaw !== null && existingRaw.replace(/\r\n/g, '\n') === nextText) return;
+    await writeFile(path, nextText, 'utf8');
 }
 
-function sameGame(left: MonthlyArcadeGame, right: MonthlyArcadeGame): boolean {
-    const leftId = gameId(left);
-    const rightId = gameId(right);
-    if (leftId && rightId && leftId === rightId) return true;
+type GameIndex = {
+    byId: Map<string, number>;
+    byName: Map<string, number>;
+};
 
-    const leftNames = gameNames(left);
-    const rightNames = gameNames(right);
-    return leftNames.some((name) => rightNames.includes(name));
+function buildGameIndex(games: readonly MonthlyArcadeGame[]): GameIndex {
+    const index: GameIndex = {
+        byId: new Map(),
+        byName: new Map(),
+    };
+    for (let position = 0; position < games.length; position += 1) {
+        registerGameInIndex(index, games[position], position);
+    }
+    return index;
+}
+
+function registerGameInIndex(index: GameIndex, game: MonthlyArcadeGame, position: number) {
+    const id = gameId(game);
+    if (id && !index.byId.has(id)) {
+        index.byId.set(id, position);
+    }
+    for (const name of gameNames(game)) {
+        if (!index.byName.has(name)) {
+            index.byName.set(name, position);
+        }
+    }
+}
+
+function findMatchingGameIndex(index: GameIndex, game: MonthlyArcadeGame): number {
+    const id = gameId(game);
+    if (id) {
+        const idMatch = index.byId.get(id);
+        if (idMatch !== undefined) return idMatch;
+    }
+    for (const name of gameNames(game)) {
+        const nameMatch = index.byName.get(name);
+        if (nameMatch !== undefined) return nameMatch;
+    }
+    return -1;
 }
 
 function gameId(game: MonthlyArcadeGame): string | null {
@@ -182,13 +228,42 @@ function mergeGame(existing: MonthlyArcadeGame, incoming: MonthlyArcadeGame): Mo
         }
     }
 
-    next.aliases = [...new Set([...(existing.aliases ?? []), ...(incoming.aliases ?? [])])];
-    next.month = incoming.month ?? existing.month ?? arcadeMonthKey(incoming) ?? arcadeMonthKey(existing);
-    next.group = incoming.group ?? existing.group ?? null;
-    next.source = incoming.source ?? existing.source ?? null;
-    next.sourceUrl = incoming.sourceUrl ?? existing.sourceUrl ?? null;
-    next.status = incoming.status ?? existing.status ?? null;
-    next.reconstructed = incoming.reconstructed ?? existing.reconstructed ?? false;
+    const aliases = [...new Set([...(existing.aliases ?? []), ...(incoming.aliases ?? [])])];
+    if (aliases.length > 0 || existing.aliases !== undefined || incoming.aliases !== undefined) {
+        next.aliases = aliases;
+    }
+
+    const month = incoming.month ?? existing.month ?? arcadeMonthKey(incoming) ?? arcadeMonthKey(existing);
+    if (month !== null && month !== undefined) {
+        next.month = month;
+    }
+
+    if (incoming.group !== undefined || existing.group !== undefined) {
+        next.group = incoming.group ?? existing.group ?? null;
+    }
+
+    if (incoming.reconstructed !== undefined || existing.reconstructed !== undefined) {
+        next.reconstructed =
+            existing.reconstructed === false || incoming.reconstructed === false
+                ? false
+                : (incoming.reconstructed ?? existing.reconstructed ?? false);
+    }
+
+    if (incoming.source !== undefined || existing.source !== undefined) {
+        // Preserve live crawl attribution when a historical game_over card later matches an active crawl.
+        next.source =
+            existing.reconstructed === false && incoming.reconstructed === true
+                ? (existing.source ?? incoming.source ?? null)
+                : (incoming.source ?? existing.source ?? null);
+    }
+
+    if (incoming.sourceUrl !== undefined || existing.sourceUrl !== undefined) {
+        next.sourceUrl = incoming.sourceUrl ?? existing.sourceUrl ?? null;
+    }
+
+    if (incoming.status !== undefined || existing.status !== undefined) {
+        next.status = incoming.status ?? existing.status ?? null;
+    }
 
     return next;
 }

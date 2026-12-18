@@ -2,6 +2,7 @@ import 'dotenv/config';
 
 import { PlaywrightCrawler, sleep } from 'crawlee';
 import { mkdir, writeFile } from 'node:fs/promises';
+import type { Page } from 'playwright';
 import {
     applicationDefault,
     cert,
@@ -28,13 +29,39 @@ import {
 
 const START_URL = 'https://go.skills.google/arcade';
 const SELECTOR_TIMEOUT_MS = 90_000;
+const SECONDARY_EXTRACTION_GRACE_MS = 5_000;
 const GAME_DETAIL_TIMEOUT_MS = 15_000;
+const GAME_DETAIL_CONCURRENCY = 3;
 const REMOTE_CONFIG_PARAMETER_KEY =
     process.env.FIREBASE_REMOTE_CONFIG_KEY ?? 'arcade_milestones';
 const SHOULD_PUBLISH_REMOTE_CONFIG =
     process.env.PUBLISH_REMOTE_CONFIG?.toLowerCase() === 'true';
 const MILESTONES_FILE = 'data/arcade_milestones.json';
 const MONTHLY_GAMES_FILE = 'data/arcade_monthly_games.json';
+const BLOCKED_MAIN_RESOURCE_TYPES = new Set(['media', 'font']);
+const BLOCKED_DETAIL_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
+const routedPages = new WeakSet<Page>();
+
+async function blockResourceTypes(page: Page, blockedTypes: ReadonlySet<string>) {
+    if (routedPages.has(page)) return;
+    routedPages.add(page);
+    await page.route('**/*', (route) => {
+        const action = blockedTypes.has(route.request().resourceType())
+            ? route.abort()
+            : route.continue();
+        return action.catch(() => {});
+    });
+}
+
+function isFrameDetachedError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return (
+        message.includes('Frame was detached')
+        || message.includes('Frame has been detached')
+        || message.includes('Execution context was destroyed')
+        || message.includes('Cannot find context with specified id')
+    );
+}
 
 const TIERS = [
     { points: 50, league: 'Arcade Trooper', slots: 6000 },
@@ -46,22 +73,44 @@ const TIERS = [
 function initializeFirebase() {
     if (getApps().length > 0) return getApp();
 
-    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    const rawServiceAccount = serviceAccountJson
-        ? JSON.parse(serviceAccountJson) as {
-            project_id: string;
-            client_email: string;
-            private_key: string;
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    let rawServiceAccount:
+        | {
+            project_id?: string;
+            client_email?: string;
+            private_key?: string;
         }
-        : undefined;
-    const projectId = process.env.FIREBASE_PROJECT_ID ?? rawServiceAccount?.project_id;
+        | undefined;
+    if (serviceAccountJson) {
+        try {
+            rawServiceAccount = JSON.parse(serviceAccountJson) as {
+                project_id?: string;
+                client_email?: string;
+                private_key?: string;
+            };
+        } catch (error) {
+            throw new Error(
+                `FIREBASE_SERVICE_ACCOUNT_JSON không phải JSON hợp lệ: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
+        if (
+            !rawServiceAccount?.project_id
+            || !rawServiceAccount?.client_email
+            || !rawServiceAccount?.private_key
+        ) {
+            throw new Error(
+                'FIREBASE_SERVICE_ACCOUNT_JSON thiếu project_id, client_email hoặc private_key.',
+            );
+        }
+    }
+    const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || rawServiceAccount?.project_id;
 
     return initializeApp({
         credential: rawServiceAccount
             ? cert({
-                projectId: rawServiceAccount.project_id,
-                clientEmail: rawServiceAccount.client_email,
-                privateKey: rawServiceAccount.private_key.replace(/\\n/g, '\n'),
+                projectId: rawServiceAccount.project_id!,
+                clientEmail: rawServiceAccount.client_email!,
+                privateKey: rawServiceAccount.private_key!.replace(/\\n/g, '\n'),
             })
             : applicationDefault(),
         ...(projectId ? { projectId } : {}),
@@ -104,20 +153,22 @@ async function publishToRemoteConfig(data: unknown) {
     };
 }
 
+let lastCrawlError: unknown;
+
 const crawler = new PlaywrightCrawler({
     maxRequestRetries: 3,
     maxRequestsPerCrawl: 1,
     navigationTimeoutSecs: 60,
     requestHandlerTimeoutSecs: 180,
-    useSessionPool: true,
-    persistCookiesPerSession: false,
+    saveResponseCookies: false,
     preNavigationHooks: [
-        async ({ request, session }, gotoOptions) => {
+        async ({ request, session, page, gotoOptions }) => {
             if (request.retryCount > 0) {
                 session?.retire();
                 await sleep(request.retryCount * 3_000);
             }
 
+            await blockResourceTypes(page, BLOCKED_MAIN_RESOURCE_TYPES);
             gotoOptions.waitUntil = 'domcontentloaded';
             gotoOptions.timeout = 60_000;
         },
@@ -138,37 +189,55 @@ const crawler = new PlaywrightCrawler({
             error: message,
         });
     },
+    failedRequestHandler: async ({ request, log }, error) => {
+        lastCrawlError = error;
+        log.error('Arcade request failed permanently.', {
+            url: request.url,
+            error: error instanceof Error ? error.message : String(error),
+        });
+    },
     async requestHandler({ request, page, log, pushData }) {
         const timeoutAt = Date.now() + SELECTOR_TIMEOUT_MS;
         let matchingFrameUrl: string | undefined;
         let spotsLeft: Array<number | null> | undefined;
+        let lastPartialSpots: Array<number | null> | undefined;
+        let spotsResolvedAt: number | undefined;
         let monthlyGames: MonthlyArcadeGame[] = [];
         let monthlyCandidateCount = 0;
         let monthlySkippedCount = 0;
+        let monthlyCandidateSeenAt: number | undefined;
         let historicalGames: MonthlyArcadeGame[] = [];
         let historicalCandidateCount = 0;
         let historicalSkippedCount = 0;
 
-        while (
-            Date.now() < timeoutAt
-            && (!spotsLeft || (monthlyGames.length === 0 && monthlyCandidateCount === 0))
-        ) {
+        while (Date.now() < timeoutAt) {
+            const now = Date.now();
             for (const frame of page.frames()) {
+                if (frame.isDetached()) continue;
+
                 try {
                     if (!spotsLeft) {
                         const values = await extractTierSpots(frame);
                         if (values.length > 0) {
-                            matchingFrameUrl = frame.url();
-                            spotsLeft = values;
+                            lastPartialSpots = values;
+                            if (values.length === TIERS.length && values.every((value) => value !== null)) {
+                                matchingFrameUrl = frame.url();
+                                spotsLeft = values;
+                                spotsResolvedAt = now;
+                            }
                         }
                     }
 
-                    if (monthlyGames.length === 0 && monthlyCandidateCount === 0) {
+                    if (monthlyGames.length === 0) {
                         const extracted = await extractMonthlyGames(frame);
                         if (extracted.candidateCount > 0) {
-                            monthlyCandidateCount += extracted.candidateCount;
-                            monthlySkippedCount += extracted.skippedCount;
-                            monthlyGames.push(...extracted.games);
+                            monthlyCandidateCount = Math.max(monthlyCandidateCount, extracted.candidateCount);
+                            monthlySkippedCount = extracted.skippedCount;
+                            if (extracted.games.length > 0) {
+                                monthlyGames.push(...extracted.games);
+                            } else {
+                                monthlyCandidateSeenAt ??= now;
+                            }
                         }
                     }
 
@@ -181,23 +250,31 @@ const crawler = new PlaywrightCrawler({
                         }
                     }
                 } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    if (
-                        message.includes('Frame was detached')
-                        || message.includes('Execution context was destroyed')
-                    ) {
+                    if (isFrameDetachedError(error)) {
                         continue;
                     }
                     throw error;
                 }
             }
 
-            if (!spotsLeft || (monthlyGames.length === 0 && monthlyCandidateCount === 0)) {
-                await sleep(1_000);
+            const hasCompleteTiers = Boolean(spotsLeft);
+            const hasMonthlyOrTimedOutGrace =
+                monthlyGames.length > 0
+                || (monthlyCandidateSeenAt !== undefined
+                    && Date.now() - monthlyCandidateSeenAt >= SECONDARY_EXTRACTION_GRACE_MS);
+            const hasHistoricalOrTimedOutGrace =
+                historicalGames.length > 0
+                || (spotsResolvedAt !== undefined
+                    && Date.now() - spotsResolvedAt >= SECONDARY_EXTRACTION_GRACE_MS);
+
+            if (hasCompleteTiers && hasMonthlyOrTimedOutGrace && hasHistoricalOrTimedOutGrace) {
+                break;
             }
+
+            await sleep(1_000);
         }
 
-        if (!spotsLeft) {
+        if (!spotsLeft && !lastPartialSpots) {
             await mkdir('storage', { recursive: true });
             const title = await page.title();
             const bodyText = cleanText(await page.locator('body').textContent()).slice(0, 2_000);
@@ -212,8 +289,8 @@ const crawler = new PlaywrightCrawler({
                 + 'screenshot: storage/arcade-selector-not-found.png',
             );
         }
-        if (spotsLeft.length !== TIERS.length || spotsLeft.some((value) => value === null)) {
-            throw new Error(`Dữ liệu tier không hợp lệ: ${JSON.stringify(spotsLeft)}`);
+        if (!spotsLeft) {
+            throw new Error(`Dữ liệu tier không hợp lệ: ${JSON.stringify(lastPartialSpots)}`);
         }
 
         monthlyGames = Array.from(
@@ -256,40 +333,54 @@ const crawler = new PlaywrightCrawler({
         }
 
         if (monthlyGames.length > 0) {
-            const detailPage = await page.context().newPage();
-            try {
-                for (let index = 0; index < monthlyGames.length; index += 1) {
-                    const game = monthlyGames[index];
-                    if (!game.joinUrl) {
-                        monthlyDetailFailedCount += 1;
-                        continue;
-                    }
+            const context = page.context();
+            const workerCount = Math.min(GAME_DETAIL_CONCURRENCY, monthlyGames.length);
+            let nextIndex = 0;
 
-                    try {
-                        await detailPage.goto(game.joinUrl, {
-                            waitUntil: 'domcontentloaded',
-                            timeout: GAME_DETAIL_TIMEOUT_MS,
-                        });
+            const workers = Array.from({ length: workerCount }, async () => {
+                const detailPage = await context.newPage();
+                try {
+                    await blockResourceTypes(detailPage, BLOCKED_DETAIL_RESOURCE_TYPES);
 
-                        const details = await extractGameDetails(detailPage);
-                        monthlyGames[index] = {
-                            ...game,
-                            title: details.title ?? game.title,
-                            deadline: details.deadline ?? game.deadline,
-                            description: details.description ?? game.description,
-                            spotsRemaining: details.spotsRemaining,
-                        };
-                    } catch (error) {
-                        monthlyDetailFailedCount += 1;
-                        log.warning('Arcade game detail enrichment failed; keeping card data.', {
-                            joinUrl: game.joinUrl,
-                            error: error instanceof Error ? error.message : String(error),
-                        });
+                    while (nextIndex < monthlyGames.length) {
+                        const index = nextIndex;
+                        nextIndex += 1;
+                        const game = monthlyGames[index];
+
+                        if (!game.joinUrl) {
+                            monthlyDetailFailedCount += 1;
+                            continue;
+                        }
+
+                        try {
+                            await detailPage.goto(game.joinUrl, {
+                                waitUntil: 'domcontentloaded',
+                                timeout: GAME_DETAIL_TIMEOUT_MS,
+                            });
+
+                            const details = await extractGameDetails(detailPage);
+                            monthlyGames[index] = {
+                                ...game,
+                                title: details.title ?? game.title,
+                                deadline: details.deadline ?? game.deadline,
+                                description: details.description ?? game.description,
+                                spotsRemaining: details.spotsRemaining,
+                            };
+                        } catch (error) {
+                            monthlyDetailFailedCount += 1;
+                            log.warning('Arcade game detail enrichment failed; keeping card data.', {
+                                joinUrl: game.joinUrl,
+                                error: error instanceof Error ? error.message : String(error),
+                            });
+                        }
                     }
+                } finally {
+                    await detailPage.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+                    await detailPage.close();
                 }
-            } finally {
-                await detailPage.close();
-            }
+            });
+
+            await Promise.all(workers);
 
             for (const file of await persistMonthlyGames(
                 monthlyGames,
@@ -369,9 +460,17 @@ const crawler = new PlaywrightCrawler({
     },
 });
 
-await crawler.run([
+const stats = await crawler.run([
     {
         url: START_URL,
         uniqueKey: `arcade-data-${Date.now()}`,
     },
 ]);
+
+if (stats.requestsFailed > 0 || stats.requestsSucceeded === 0) {
+    throw lastCrawlError instanceof Error
+        ? lastCrawlError
+        : new Error(
+            `Arcade crawl failed (succeeded: ${stats.requestsSucceeded}, failed: ${stats.requestsFailed}).`,
+        );
+}
