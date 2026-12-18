@@ -37,7 +37,7 @@ export function mergeMonthlyGames(
     const index = buildGameIndex(merged);
 
     for (const game of incoming) {
-        const matchIndex = findMatchingGameIndex(index, game);
+        const matchIndex = findMatchingGameIndex(index, game, merged);
         if (matchIndex === -1) {
             const nextIndex = merged.length;
             merged.push(game);
@@ -64,7 +64,7 @@ export async function persistMonthlyGames(
     const { games: existing, rawText: existingRaw } = await readGamesWithRaw(latestFile);
     const index = buildGameIndex(existing);
     const latest = games.map((game) => {
-        const matchIndex = findMatchingGameIndex(index, game);
+        const matchIndex = findMatchingGameIndex(index, game, existing);
         if (matchIndex === -1) {
             const month = game.month ?? arcadeMonthKey(game);
             return month ? { ...game, month } : game;
@@ -136,7 +136,7 @@ async function writeJsonIfChanged(path: string, value: unknown, existingRaw: str
 
 type GameIndex = {
     byId: Map<string, number>;
-    byName: Map<string, number>;
+    byName: Map<string, Set<number>>;
 };
 
 function buildGameIndex(games: readonly MonthlyArcadeGame[]): GameIndex {
@@ -156,21 +156,33 @@ function registerGameInIndex(index: GameIndex, game: MonthlyArcadeGame, position
         index.byId.set(id, position);
     }
     for (const name of gameNames(game)) {
-        if (!index.byName.has(name)) {
-            index.byName.set(name, position);
-        }
+        const positions = index.byName.get(name) ?? new Set<number>();
+        positions.add(position);
+        index.byName.set(name, positions);
     }
 }
 
-function findMatchingGameIndex(index: GameIndex, game: MonthlyArcadeGame): number {
+function findMatchingGameIndex(
+    index: GameIndex,
+    game: MonthlyArcadeGame,
+    candidates: readonly MonthlyArcadeGame[],
+): number {
     const id = gameId(game);
     if (id) {
         const idMatch = index.byId.get(id);
         if (idMatch !== undefined) return idMatch;
     }
+    // A title can recur in a new month or season. Never inherit an old
+    // deadline or game ID from a title-only match across these boundaries.
+    const month = arcadeMonthKey(game);
+    if (!month) return -1;
     for (const name of gameNames(game)) {
-        const nameMatch = index.byName.get(name);
-        if (nameMatch !== undefined) return nameMatch;
+        for (const position of index.byName.get(name) ?? []) {
+            const candidate = candidates[position];
+            const candidateId = gameId(candidate);
+            if (id && candidateId && id !== candidateId) continue;
+            if (arcadeMonthKey(candidate) === month) return position;
+        }
     }
     return -1;
 }

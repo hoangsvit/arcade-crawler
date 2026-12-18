@@ -8,6 +8,7 @@ on:
       - main
     paths-ignore:
       - "data/arcade_milestones.json"
+      - "data/arcade_tier_feed_status.json"
       - "data/arcade_monthly_games.json"
       - "data/arcade_monthly_games_history/**"
       - "data/arcade_milestones_history/**"
@@ -81,7 +82,7 @@ jobs:
           # Stage current snapshots and append-only monthly archives. Archive files
           # are merged by game identity, so a card disappearing later in the month
           # cannot erase data already observed by the crawler.
-          git add README.md data/arcade_milestones.json
+          git add README.md data/arcade_milestones.json data/arcade_tier_feed_status.json
           if [ -d data/arcade_milestones_history ]; then
             git add data/arcade_milestones_history
           fi
@@ -97,7 +98,7 @@ jobs:
             exit 0
           fi
 
-          if git diff --cached --name-only | grep -Eq '^data/(arcade_milestones|arcade_milestones_history/|arcade_monthly_games|arcade_monthly_games_history/)'; then
+          if git diff --cached --name-only | grep -Eq '^data/(arcade_tier_feed_status|arcade_milestones|arcade_milestones_history/|arcade_monthly_games|arcade_monthly_games_history/)'; then
             git commit -m "chore: update Arcade data"
           else
             git commit -m "chore: update last run time"
