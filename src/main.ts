@@ -21,6 +21,7 @@ import {
     type MonthlyArcadeGame,
 } from './arcade-extractors.js';
 import { persistMilestoneHistory } from './milestone-history.js';
+import { isLegacyTierCollectionOpen, LEGACY_TIER_SEASON_ID } from './tier-season.js';
 import {
     MONTHLY_GAMES_ARCHIVE_DIR,
     persistMonthlyGameArchives,
@@ -198,6 +199,10 @@ const crawler = new PlaywrightCrawler({
     },
     async requestHandler({ request, page, log, pushData }) {
         const timeoutAt = Date.now() + SELECTOR_TIMEOUT_MS;
+        const collectTiers = isLegacyTierCollectionOpen(
+            new Date(),
+            process.env.ARCADE_2026_TIER_COLLECTION_END?.trim() || undefined,
+        );
         let matchingFrameUrl: string | undefined;
         let spotsLeft: Array<number | null> | undefined;
         let lastPartialSpots: Array<number | null> | undefined;
@@ -216,7 +221,7 @@ const crawler = new PlaywrightCrawler({
                 if (frame.isDetached()) continue;
 
                 try {
-                    if (!spotsLeft) {
+                    if (collectTiers && !spotsLeft) {
                         const values = await extractTierSpots(frame);
                         if (values.length > 0) {
                             lastPartialSpots = values;
@@ -257,7 +262,7 @@ const crawler = new PlaywrightCrawler({
                 }
             }
 
-            const hasCompleteTiers = Boolean(spotsLeft);
+            const hasCompleteTiers = !collectTiers || Boolean(spotsLeft);
             const hasMonthlyOrTimedOutGrace =
                 monthlyGames.length > 0
                 || (monthlyCandidateSeenAt !== undefined
@@ -265,7 +270,8 @@ const crawler = new PlaywrightCrawler({
             const hasHistoricalOrTimedOutGrace =
                 historicalGames.length > 0
                 || (spotsResolvedAt !== undefined
-                    && Date.now() - spotsResolvedAt >= SECONDARY_EXTRACTION_GRACE_MS);
+                    && Date.now() - spotsResolvedAt >= SECONDARY_EXTRACTION_GRACE_MS)
+                || (!collectTiers && Date.now() >= timeoutAt - SELECTOR_TIMEOUT_MS + SECONDARY_EXTRACTION_GRACE_MS);
 
             if (hasCompleteTiers && hasMonthlyOrTimedOutGrace && hasHistoricalOrTimedOutGrace) {
                 break;
@@ -274,7 +280,7 @@ const crawler = new PlaywrightCrawler({
             await sleep(1_000);
         }
 
-        if (!spotsLeft && !lastPartialSpots) {
+        if (collectTiers && !spotsLeft && !lastPartialSpots) {
             await mkdir('storage', { recursive: true });
             const title = await page.title();
             const bodyText = cleanText(await page.locator('body').textContent()).slice(0, 2_000);
@@ -283,14 +289,18 @@ const crawler = new PlaywrightCrawler({
                 fullPage: true,
             });
 
-            throw new Error(
+            log.warning(
                 `Không tìm thấy ${TIER_POINTS_SELECTOR}. `
                 + `URL: ${page.url()}; title: ${title}; body: ${bodyText}; `
                 + 'screenshot: storage/arcade-selector-not-found.png',
             );
         }
-        if (!spotsLeft) {
-            throw new Error(`Dữ liệu tier không hợp lệ: ${JSON.stringify(lastPartialSpots)}`);
+        if (collectTiers && !spotsLeft && lastPartialSpots) {
+            log.warning(`Dữ liệu tier không hợp lệ: ${JSON.stringify(lastPartialSpots)}`);
+        }
+
+        if (collectTiers && !spotsLeft && monthlyGames.length === 0 && historicalGames.length === 0) {
+            throw new Error('No valid Arcade tiers or game records could be extracted.');
         }
 
         monthlyGames = Array.from(
@@ -306,19 +316,39 @@ const crawler = new PlaywrightCrawler({
             ])).values(),
         );
 
-        const milestones = TIERS.map((tier, index) => ({
-            ...tier,
-            spotsLeft: spotsLeft[index] as number,
-        }));
+        // Never write invalid or unrecognized tier data to the legacy 2026 feed.
+        // Monthly/historical game extraction still runs during a season gap.
+        const validSpots = collectTiers && spotsLeft?.every((value, index) =>
+            value !== null && Number.isSafeInteger(value) && value >= 0 && value <= TIERS[index].slots)
+            ? spotsLeft
+            : undefined;
+        const milestones = validSpots
+            ? TIERS.map((tier, index) => ({ ...tier, spotsLeft: validSpots[index] as number }))
+            : [];
 
-        // Tier data is critical. Persist and publish it before any optional game-detail enrichment.
         await mkdir('data', { recursive: true });
-        await writeFile(MILESTONES_FILE, `${JSON.stringify(milestones, null, 2)}\n`, 'utf8');
-        const milestoneHistory = await persistMilestoneHistory(milestones);
+        const milestoneHistory = milestones.length > 0
+            ? await persistMilestoneHistory(milestones)
+            : undefined;
+        if (milestoneHistory) {
+            await writeFile(MILESTONES_FILE, `${JSON.stringify(milestones, null, 2)}\n`, 'utf8');
+        }
 
-        const publishedTemplate = SHOULD_PUBLISH_REMOTE_CONFIG
+        const publishedTemplate = SHOULD_PUBLISH_REMOTE_CONFIG && milestones.length > 0
             ? await publishToRemoteConfig(milestones)
             : undefined;
+        if (!milestoneHistory) {
+            log.warning('2026 tier feed preserved; no new tier snapshot was published.', {
+                seasonId: LEGACY_TIER_SEASON_ID,
+                reason: collectTiers ? 'tiers_unavailable_or_invalid' : 'collection_window_closed',
+            });
+        }
+
+        await writeFile('data/arcade_tier_feed_status.json', `${JSON.stringify({
+            seasonId: LEGACY_TIER_SEASON_ID,
+            status: milestoneHistory ? 'updated' : collectTiers ? 'unavailable' : 'collection_closed',
+            observedAt: new Date().toISOString(),
+        }, null, 2)}\n`, 'utf8');
 
         let monthlyDetailFailedCount = 0;
         const archiveFiles = new Set<string>();
@@ -412,6 +442,8 @@ const crawler = new PlaywrightCrawler({
             url: request.loadedUrl,
             frameUrl: matchingFrameUrl,
             milestones,
+            tierSeasonId: LEGACY_TIER_SEASON_ID,
+            tierSnapshotStatus: milestoneHistory ? 'updated' : collectTiers ? 'unavailable' : 'collection_closed',
             monthlyGames,
             historicalGames,
             monthlyExtraction: {
@@ -427,13 +459,13 @@ const crawler = new PlaywrightCrawler({
             },
             files: {
                 milestones: MILESTONES_FILE,
-                milestoneHistory: milestoneHistory.latestFile,
-                milestoneHistoryArchive: milestoneHistory.archiveFile,
+                milestoneHistory: milestoneHistory?.latestFile ?? null,
+                milestoneHistoryArchive: milestoneHistory?.archiveFile ?? null,
                 monthlyGames: monthlyGames.length > 0 ? MONTHLY_GAMES_FILE : null,
                 monthlyGameArchives: monthlyArchiveFiles,
             },
             remoteConfig: {
-                published: SHOULD_PUBLISH_REMOTE_CONFIG,
+                published: Boolean(publishedTemplate),
                 changed: publishedTemplate?.changed ?? false,
                 projectId: publishedTemplate?.projectId,
                 parameterKey: REMOTE_CONFIG_PARAMETER_KEY,
@@ -444,8 +476,8 @@ const crawler = new PlaywrightCrawler({
         log.info('Arcade data collected.', {
             url: request.loadedUrl,
             milestoneCount: milestones.length,
-            milestoneHistoryChanged: milestoneHistory.changed,
-            milestoneHistorySamples: milestoneHistory.snapshotCount,
+            milestoneHistoryChanged: milestoneHistory?.changed ?? false,
+            milestoneHistorySamples: milestoneHistory?.snapshotCount ?? 0,
             monthlyGameCount: monthlyGames.length,
             historicalGameCount: historicalGames.length,
             monthlyArchiveCount: monthlyArchiveFiles.length,
@@ -454,7 +486,7 @@ const crawler = new PlaywrightCrawler({
             monthlyDetailFailedCount,
             historicalCandidateCount,
             historicalSkippedCount,
-            published: SHOULD_PUBLISH_REMOTE_CONFIG,
+            published: Boolean(publishedTemplate),
             changed: publishedTemplate?.changed ?? false,
         });
     },
