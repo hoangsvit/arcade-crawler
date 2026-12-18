@@ -103,6 +103,6 @@ Vào **Settings → Secrets and variables → Actions**:
 
 ### Season transition safety
 
-The legacy milestone array, Firebase `arcade_milestones` parameter, and version-1 history are owned by season `2026`. By default tier updates stop after 25 December 2026 (end of day UTC+07:00, matching the Hub's existing scoring timezone). Set `ARCADE_2026_TIER_COLLECTION_END` to an explicit ISO 8601 timestamp only if continued 2026 prize-counter observation has been confirmed. The crawler does not infer future tiers from the calendar. A new ruleset and a separate seasonal feed are required before publishing future tier data.
+The legacy milestone array, Firebase `arcade_milestones` parameter, and version-1 history are owned by season `2026`. By default tier updates stop after 25 December 2026 (end of day UTC+05:00, matching the Hub's explicit 2026 season timezone). Set `ARCADE_2026_TIER_COLLECTION_END` to an explicit ISO 8601 timestamp only if continued 2026 prize-counter observation has been confirmed. The crawler does not infer future tiers from the calendar. A new ruleset and a separate seasonal feed are required before publishing future tier data.
 
 Monthly current/history extraction continues when tier selection is closed or unavailable. `data/arcade_tier_feed_status.json` identifies the legacy feed and reports whether it was updated, unavailable, or closed; legacy snapshots remain unchanged if no valid tier data exists. Repeated game titles do not merge distinct IDs or unrelated months.
