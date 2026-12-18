@@ -2,31 +2,6 @@
   "version": 1,
   "snapshots": [
     {
-      "at": "2026-11-16T02:27:16.331Z",
-      "tiers": [
-        {
-          "points": 50,
-          "slots": 6000,
-          "spotsLeft": 3682
-        },
-        {
-          "points": 75,
-          "slots": 4000,
-          "spotsLeft": 1959
-        },
-        {
-          "points": 95,
-          "slots": 3000,
-          "spotsLeft": 421
-        },
-        {
-          "points": 120,
-          "slots": 2500,
-          "spotsLeft": 1013
-        }
-      ]
-    },
-    {
       "at": "2026-11-17T00:32:54.327Z",
       "tiers": [
         {
@@ -853,6 +828,31 @@
     },
     {
       "at": "2026-12-17T11:19:25.618Z",
+      "tiers": [
+        {
+          "points": 50,
+          "slots": 6000,
+          "spotsLeft": 3506
+        },
+        {
+          "points": 75,
+          "slots": 4000,
+          "spotsLeft": 1874
+        },
+        {
+          "points": 95,
+          "slots": 3000,
+          "spotsLeft": 582
+        },
+        {
+          "points": 120,
+          "slots": 2500,
+          "spotsLeft": 228
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T01:51:29.176Z",
       "tiers": [
         {
           "points": 50,
