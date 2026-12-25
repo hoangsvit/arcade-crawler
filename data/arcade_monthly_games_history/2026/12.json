@@ -1,7 +1,7 @@
 [
   {
     "title": "'Tis the Season",
-    "imageUrl": "https://services.google.com/fh/files/misc/specialdec.png",
+    "imageUrl": "https://services.google.com/fh/files/misc/arcadespe-dec.png",
     "accessCode": "1q-holiday-4260",
     "deadline": "2026-12-25T18:29:42.000Z",
     "deadlineTimeZone": "Asia/Kolkata",
@@ -11,11 +11,12 @@
     "spotsRemaining": 2413,
     "source": "arcade_active_card",
     "sourceUrl": "https://go.skills.google/arcade",
-    "status": "active",
+    "status": "game_over",
     "reconstructed": false,
     "month": "2026-12",
     "aliases": [],
-    "group": null
+    "group": "levelBadges",
+    "rawTitle": "'Tis the Season"
   },
   {
     "title": "Arcade Adventure: App Deployment",
@@ -36,8 +37,27 @@
     "group": null
   },
   {
+    "title": "Arcade Adventure: December 2026",
+    "rawTitle": "Arcade Adventure: December 2026",
+    "aliases": [],
+    "imageUrl": "https://services.google.com/fh/files/misc/advdecember.png",
+    "accessCode": null,
+    "deadline": null,
+    "deadlineTimeZone": "Asia/Kolkata",
+    "description": null,
+    "points": 1,
+    "joinUrl": null,
+    "spotsRemaining": null,
+    "month": "2026-12",
+    "group": "levelBadges",
+    "source": "official_google_skills_arcade_page",
+    "sourceUrl": "https://go.skills.google/arcade",
+    "status": "game_over",
+    "reconstructed": true
+  },
+  {
     "title": "Arcade Base Camp December 2026",
-    "imageUrl": "https://services.google.com/fh/files/misc/basecamp.png",
+    "imageUrl": "https://services.google.com/fh/files/misc/arcadebc-dec.png",
     "accessCode": "1q-basecamp-3470",
     "deadline": "2026-12-25T18:29:30.000Z",
     "deadlineTimeZone": "Asia/Kolkata",
@@ -47,15 +67,20 @@
     "spotsRemaining": 5069,
     "source": "arcade_active_card",
     "sourceUrl": "https://go.skills.google/arcade",
-    "status": "active",
+    "status": "game_over",
     "reconstructed": false,
     "month": "2026-12",
-    "aliases": [],
-    "group": null
+    "aliases": [
+      "Arcade Base Camp December",
+      "Base Camp December",
+      "Google Skills Arcade Base Camp December 2026"
+    ],
+    "group": "baseCampBadges",
+    "rawTitle": "Arcade Base Camp December"
   },
   {
     "title": "Arcade Simulator: Cloud Network Engineer",
-    "imageUrl": "https://services.google.com/fh/files/misc/simulatordec.png",
+    "imageUrl": "https://services.google.com/fh/files/misc/arcadesim-dec.png",
     "accessCode": "1q-network-0192",
     "deadline": "2026-12-25T18:29:38.000Z",
     "deadlineTimeZone": "Asia/Kolkata",
@@ -65,11 +90,31 @@
     "spotsRemaining": 3539,
     "source": "arcade_active_card",
     "sourceUrl": "https://go.skills.google/arcade",
-    "status": "active",
+    "status": "game_over",
     "reconstructed": false,
     "month": "2026-12",
     "aliases": [],
-    "group": null
+    "group": "specialBadges",
+    "rawTitle": "Arcade Simulator: Cloud Network Engineer"
+  },
+  {
+    "title": "Arcade Trail: December 2026",
+    "rawTitle": "Arcade Trail: December 2026",
+    "aliases": [],
+    "imageUrl": "https://services.google.com/fh/files/misc/arcadetrail-dec.png",
+    "accessCode": null,
+    "deadline": null,
+    "deadlineTimeZone": "Asia/Kolkata",
+    "description": null,
+    "points": 1,
+    "joinUrl": null,
+    "spotsRemaining": null,
+    "month": "2026-12",
+    "group": "levelBadges",
+    "source": "official_google_skills_arcade_page",
+    "sourceUrl": "https://go.skills.google/arcade",
+    "status": "game_over",
+    "reconstructed": true
   },
   {
     "title": "Arcade Trail: Speech AI and GKE Autopilot",
@@ -88,6 +133,25 @@
     "month": "2026-12",
     "aliases": [],
     "group": null
+  },
+  {
+    "title": "Arcade Voyage: December 2026",
+    "rawTitle": "Arcade Voyage: December 2026",
+    "aliases": [],
+    "imageUrl": "https://services.google.com/fh/files/misc/arcadevoy-dec.png",
+    "accessCode": null,
+    "deadline": null,
+    "deadlineTimeZone": "Asia/Kolkata",
+    "description": null,
+    "points": 1,
+    "joinUrl": null,
+    "spotsRemaining": null,
+    "month": "2026-12",
+    "group": "levelBadges",
+    "source": "official_google_skills_arcade_page",
+    "sourceUrl": "https://go.skills.google/arcade",
+    "status": "game_over",
+    "reconstructed": true
   },
   {
     "title": "Arcade Voyage: Serverless Functions and Smart APIs",
